@@ -170,6 +170,22 @@ function setBadge(){
 }
 function pcfg(){try{return JSON.parse(localStorage.getItem(PCFG)||'{}')}catch(e){return{}}}
 function setPcfg(o){try{localStorage.setItem(PCFG,JSON.stringify(o))}catch(e){}}
+/* a widget tile was tapped: the Worker remembers the card, we jump to the keypad with it chosen */
+function openAddFor(k){
+  const id=String(k||'').toLowerCase();
+  const c=visibleCards().find(x=>x.id===id);
+  go('add',{amt:'',cardId:c?c.id:null,note:'',rsv:0});
+}
+async function takeIntent(){
+  const c=pcfg();
+  if(!c.url||!c.key||!S.setup)return;
+  try{
+    const r=await fetch(c.url.replace(/\/+$/,'')+'/intent',{headers:{'x-key':c.key}});
+    if(!r.ok)return;
+    const j=await r.json();
+    if(j&&j.at)openAddFor(j.card);
+  }catch(e){}
+}
 const pushOn=()=>{const c=pcfg();return !!(c.on&&c.url&&c.key)};
 function b64u(s){
   s=s.replace(/-/g,'+').replace(/_/g,'/');
@@ -363,7 +379,7 @@ async function pullDown(){
   }catch(e){setCfg({...cfg(),err:String(e.message)});return 'error';}
 }
 
-const BUILD='v29 · 16 Nov';
+const BUILD='v30 · 16 Dec';
 /* ---------------- cards ---------------- */
 const CARDS=[
  {id:'tmrw', name:'TMRW',           cut:7,  due:31, split:0, c:'#7F77DD', t:'#EEEDFE', d:'#3C3489'},
@@ -2731,6 +2747,8 @@ document.addEventListener('change',async e=>{
   }
   if(S.setup&&S.needSplit)V={view:'splitjars'};
   draw();
+  try{const q=new URLSearchParams(location.search);if(S.setup&&q.has('card')){openAddFor(q.get('card'));history.replaceState(null,'',location.pathname);}}catch(e){}
+  takeIntent();
   // ask the phone not to bin our data when it tidies up
   try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();}catch(e){}
   queuePush();
@@ -2744,7 +2762,7 @@ document.addEventListener('change',async e=>{
 /* keep the icon's red number honest whenever the app comes or goes */
 document.addEventListener('visibilitychange',()=>{
   setBadge();
-  if(document.visibilityState==='visible')queuePush();
+  if(document.visibilityState==='visible'){queuePush();takeIntent();}
 });
 /* coming back to the app after a while is a good moment to check */
 document.addEventListener('visibilitychange',async()=>{
