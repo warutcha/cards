@@ -77,6 +77,11 @@ textarea{min-height:150px;font-size:14px;line-height:1.5}
 .strip{border-radius:14px;padding:14px 15px;display:flex;justify-content:space-between;
   align-items:center;font-size:14px;font-weight:600;margin-bottom:9px}
 .strip:active{opacity:.7}
+.innote{font-weight:600;padding:10px 12px;flex:1;min-width:0}
+.innote.need{background:#FAEEDA;border-color:#8A5209}.innote.need::placeholder{color:#633806;opacity:1}
+.insm{font-size:13px;font-weight:600;padding:8px 12px;border-radius:10px;border:1px solid var(--line2);min-height:36px}
+.insm.on{background:var(--ink);color:var(--onink);border-color:var(--ink)}
+@media (prefers-color-scheme:dark){.innote.need{background:#BA751726;border-color:#EF9F27}.innote.need::placeholder{color:#EF9F27}}
 .chip{display:inline-block;font-size:11px;font-weight:600;padding:3px 9px;border-radius:9px}
 .grip{font-size:19px;color:var(--tx3);letter-spacing:1px;padding:8px 4px;touch-action:none;cursor:grab}
 .dot{width:15px;height:15px;border-radius:50%;flex:none}
@@ -185,6 +190,105 @@ async function takeIntent(){
     const j=await r.json();
     if(j&&j.at)openAddFor(j.card);
   }catch(e){}
+}
+/* ---- purchases logged on the Home Screen widget wait in the Worker until they're added here ---- */
+let INBOX=[],inboxSeen={},inboxT=[];
+async function inboxAck(ids){
+  if(!ids.length)return;
+  try{await pushCall('/inbox/done',{ids});}catch(e){}   // if this fails they come back once, and wid below spots them
+}
+async function takeInbox(){
+  const c=pcfg();
+  if(!c.url||!c.key||!S||!S.setup)return;
+  let items;
+  try{
+    const r=await fetch(c.url.replace(/\/+$/,'')+'/inbox',{headers:{'x-key':c.key}});
+    if(!r.ok)return;
+    items=(await r.json()).items;
+  }catch(e){return}
+  if(!Array.isArray(items))return;
+  const had=new Map(S.txns.filter(t=>t.wid).map(t=>[t.wid,t])),old=[];
+  let named=false,fresh=false;
+  items.forEach(i=>{
+    if(!i||!i.id||!(+i.amt>0))return;
+    const t=had.get(i.id);
+    if(t){   // already added; a name picked on the widget afterwards still counts
+      if(i.note&&t.note==='—'){t.note=i.note;named=true;}
+      old.push(i.id);return;
+    }
+    const x=INBOX.find(y=>y.id===i.id);
+    if(x){if(i.note&&!x.typed)x.note=i.note;return;}
+    INBOX.push({id:i.id,card:i.card,amt:+i.amt,note:i.note||'',at:+i.at||Date.now()});
+    if(!inboxSeen[i.id])fresh=true;
+    inboxSeen[i.id]=1;
+  });
+  if(V.view!=='inbox')INBOX=INBOX.filter(x=>items.some(i=>i.id===x.id));   // undone on the widget
+  INBOX.sort((a,b)=>a.at-b.at);
+  if(named)await save();
+  inboxAck(old);
+  if(V.confirm)return;
+  if(V.view==='home')return fresh?go('inbox'):draw();
+  const f=document.activeElement;
+  if(V.view==='inbox'&&!(f&&/INPUT|SELECT/.test(f.tagName)))draw();
+}
+/* the Worker's list can run up to a minute behind, so look again a little later */
+function watchInbox(){
+  inboxT.forEach(clearTimeout);
+  takeInbox();
+  inboxT=[15,65].map(s=>setTimeout(()=>{if(document.visibilityState==='visible')takeInbox();},s*1000));
+}
+const inCard=x=>visibleCards().find(c=>c.id===x.card)||null;
+const canSplit=x=>{const c=inCard(x);return !!(c&&c.split&&x.amt>=1000)};
+function inSet(x){
+  const c=inCard(x);if(!c)return 'Pick a card';
+  if(x.split&&canSplit(x)){const m=x.amt/c.split;return 'sets aside '+B(up(m,autoStep(m)))+' this month';}
+  return 'sets aside '+B(reserveFor(x.amt,0));
+}
+function vInbox(){
+  const keep=INBOX.filter(x=>!x.gone),names=[...new Set(quickNames().concat(S.txns.map(t=>t.note)))].filter(n=>n&&n!=='—').slice(0,80);
+  INBOX.forEach(x=>{x.shown=true});
+  return `<h1>From your widget</h1>
+  <div class="mut" style="margin-top:-8px">Type any missing names, then add them to Cards.</div>
+  <div class="sp"></div>
+  <datalist id="in-l">${names.map(n=>`<option value="${esc(n)}">`).join('')}</datalist>
+  <div class="card" style="padding:4px 16px">
+  ${INBOX.map((x,i)=>{
+    const c=inCard(x),d=iso(new Date(x.at));
+    const line=i?'border-top:1px solid var(--line);':'';
+    if(x.gone)return `<div class="row" style="${line}padding:14px 0;align-items:center"><span class="mut">Not adding ${esc(x.note||'this')} · ${B(x.amt)}</span>
+      <button class="insm" data-inback="${x.id}">Put back</button></div>`;
+    return `<div style="${line}padding:14px 0">
+      <div class="row" style="align-items:center"><input class="innote ${x.note?'':'need'}" data-innote="${x.id}" list="in-l" enterkeyhint="done" placeholder="✎ Type a name" value="${esc(x.note)}" aria-label="Name"><span class="nm">${B(x.amt)}</span></div>
+      <div class="row" style="align-items:center;margin-top:8px"><span class="mut">${c?`<b style="color:${c.c}">${esc(c.name)}</b> · `:''}${d===today()?'today':shortDate(d)} · ${inSet(x)}</span>
+        <button class="insm" data-ingone="${x.id}">Remove</button></div>
+      ${c?'':`<select data-incard="${x.id}" style="margin-top:8px" aria-label="Card"><option value="">Which card?</option>${visibleCards().map(k=>`<option value="${k.id}">${esc(k.name)}</option>`).join('')}</select>`}
+      ${canSplit(x)?`<button class="insm ${x.split?'on':''}" style="margin-top:8px" data-insplit="${x.id}">${x.split?'✓ ':''}แบ่ง ${c.split}×</button>`:''}
+    </div>`;}).join('')}
+  </div>
+  <button class="btn" data-act="inadd">${keep.length?(keep.length>1?'Add all '+keep.length:'Add it'):'Done, add none'}</button>
+  <div class="sp"></div>
+  <button class="btn ghost sm" data-act="inlater">Later</button>`;
+}
+async function inboxAdd(){
+  const take=INBOX.filter(x=>x.shown);
+  if(take.some(x=>!x.gone&&!inCard(x)))return toast('Pick a card first');
+  INBOX=INBOX.filter(x=>!x.shown);
+  let n=0;
+  take.forEach(x=>{
+    if(x.gone||S.txns.some(t=>t.wid===x.id))return;
+    const c=inCard(x),date=iso(new Date(x.at)),key=cycKey(c,date),note=x.note.trim()||'—';ensureCycle(key);
+    const t={id:uid(),wid:x.id,cardId:c.id,date,note,actual:null,reserved:reserveFor(x.amt,0),moved:false,cyc:key,at:x.at};
+    if(x.split&&canSplit(x)){
+      const monthly=+(x.amt/c.split).toFixed(2);
+      S.plans.push({id:uid(),cardId:c.id,title:note,total:x.amt,months:c.split,monthly,start:date,paid:0});
+      t.reserved=up(monthly,autoStep(monthly));t.planTitle=x.note.trim();
+    }
+    S.txns.push(t);n++;
+  });
+  if(n)await save();
+  inboxAck(take.map(x=>x.id));
+  toast(n?'Added '+n+' to Cards':'Nothing added');
+  go(INBOX.length?'inbox':'home');
 }
 const pushOn=()=>{const c=pcfg();return !!(c.on&&c.url&&c.key)};
 function b64u(s){
@@ -379,7 +483,7 @@ async function pullDown(){
   }catch(e){setCfg({...cfg(),err:String(e.message)});return 'error';}
 }
 
-const BUILD='v30 · 16 Dec';
+const BUILD='v31 · 23 Dec';
 /* ---------------- cards ---------------- */
 const CARDS=[
  {id:'tmrw', name:'TMRW',           cut:7,  due:31, split:0, c:'#7F77DD', t:'#EEEDFE', d:'#3C3489'},
@@ -627,6 +731,7 @@ function draw(){
   else if(v==='home')h=vHome();
   else if(v==='add')h=vAdd();
   else if(v==='split')h=vSplit();
+  else if(v==='inbox')h=vInbox();
   else if(v==='card')h=vCard();
   else if(v==='jar')h=vJar();
   else if(v==='spend')h=vSpend();
@@ -760,6 +865,8 @@ function vHome(){
   h+='</div>';
   h+=`<button class="btn" data-go="add" style="padding:19px">+&nbsp; Add a purchase</button>`;
 
+  if(INBOX.length)h+=`<div class="strip" style="background:${dark()?'#378ADD26':'#E6F0FB'};color:${dark()?'#85B7EB':'#1C5AA8'}"
+    data-go="inbox"><span>${INBOX.length} from your widget to add</span><span>→</span></div>`;
   jars().forEach(j=>{
     const td=jarTodo(j);
     if(!td.amt)return;
@@ -2077,10 +2184,15 @@ document.addEventListener('click',async e=>{
   if(cp){e.preventDefault();const v=cp.dataset.copy;
     try{await navigator.clipboard.writeText(v)}catch(_){const a=document.createElement('textarea');a.value=v;document.body.appendChild(a);a.select();try{document.execCommand('copy')}catch(__){}a.remove()}
     return toast('Copied “'+v+'”');}
-  const t=e.target.closest('[data-go],[data-act],[data-k],[data-pick],[data-card],[data-pay],[data-del],[data-bpick],[data-chip],[data-edit],[data-pick-col],[data-undo],[data-cyc],[data-unpay],[data-delq],[data-addq],[data-movejar],[data-setbal],[data-jar],[data-jaredit],[data-togglecard],[data-spendtab],[data-spendnav],[data-spendbar],[data-seg],[data-bucket],[data-cardrow],[data-sheetclose]');
+  const t=e.target.closest('[data-go],[data-act],[data-k],[data-pick],[data-card],[data-pay],[data-del],[data-bpick],[data-chip],[data-edit],[data-pick-col],[data-undo],[data-cyc],[data-unpay],[data-delq],[data-addq],[data-movejar],[data-setbal],[data-jar],[data-jaredit],[data-togglecard],[data-spendtab],[data-spendnav],[data-spendbar],[data-seg],[data-bucket],[data-cardrow],[data-sheetclose],[data-ingone],[data-inback],[data-insplit]');
   if(!t)return;
   const g=t.dataset;
   if(g.cyc)return go('cycle',{cycKey:g.cyc});
+  if(g.ingone||g.inback||g.insplit){
+    const x=INBOX.find(y=>y.id===(g.ingone||g.inback||g.insplit));
+    if(x){if(g.insplit)x.split=!x.split;else x.gone=!!g.ingone;}
+    return draw();
+  }
   if(g.seg){
     const[key,cardId]=g.seg.split(/:(?!.*:)/);   // split on the last colon; keys never contain one
     const[from,to]=key.includes('|')?key.split('|'):[key,key];
@@ -2233,6 +2345,8 @@ document.addEventListener('click',async e=>{
   const a=g.act;
   if(a==='rsv'){keepNote();V.rsv=(V.rsv+1)%4;return draw();}
   if(a==='showdate'){keepNote();V.showDate=true;return draw();}
+  if(a==='inadd')return inboxAdd();
+  if(a==='inlater')return go('home');
   if(a==='savetx'){
     keepNote();
     const amt=Number(V.amt||0),c=V.cardId?card(V.cardId):null;
@@ -2682,10 +2796,18 @@ document.addEventListener('input',e=>{
     const r=document.getElementById('hres'),rest=document.getElementById('hrest');
     if(r)r.innerHTML=histResults();if(rest)rest.style.display=searchActive()?'none':'block';return;
   }
+  if(e.target.dataset&&e.target.dataset.innote){
+    const x=INBOX.find(y=>y.id===e.target.dataset.innote);
+    if(x){x.note=e.target.value;x.typed=true;e.target.classList.toggle('need',!x.note.trim());}
+    return;
+  }
   if(e.target.id==='note')V.note=e.target.value;
   if(e.target.id==='dt')V.date=e.target.value;
 });
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.dataset&&e.target.dataset.innote)e.target.blur();});
 document.addEventListener('change',e=>{
+  const ic=e.target.dataset&&e.target.dataset.incard;
+  if(ic){const x=INBOX.find(y=>y.id===ic);if(x)x.card=e.target.value;return draw();}
   const k=e.target.dataset&&e.target.dataset.hf;
   if(k){V.hs=V.hs||{};V.hs[k]=e.target.value;draw();}
 });
@@ -2748,7 +2870,7 @@ document.addEventListener('change',async e=>{
   if(S.setup&&S.needSplit)V={view:'splitjars'};
   draw();
   try{const q=new URLSearchParams(location.search);if(S.setup&&q.has('card')){openAddFor(q.get('card'));history.replaceState(null,'',location.pathname);}}catch(e){}
-  takeIntent();
+  takeIntent();watchInbox();
   // ask the phone not to bin our data when it tidies up
   try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();}catch(e){}
   queuePush();
@@ -2762,7 +2884,7 @@ document.addEventListener('change',async e=>{
 /* keep the icon's red number honest whenever the app comes or goes */
 document.addEventListener('visibilitychange',()=>{
   setBadge();
-  if(document.visibilityState==='visible'){queuePush();takeIntent();}
+  if(document.visibilityState==='visible'){queuePush();takeIntent();watchInbox();}
 });
 /* coming back to the app after a while is a good moment to check */
 document.addEventListener('visibilitychange',async()=>{
